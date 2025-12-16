@@ -8,10 +8,10 @@ from typing import Any, NamedTuple, Sequence
 
 # Version identifier for all the resources defined here. This is used as the server version.
 # It usually follows the plugin version, but not all new plugin versions also require a server update.
-version = "1.41.0"
+version = "1.43.0"
 
 comfy_url = "https://github.com/comfyanonymous/ComfyUI"
-comfy_version = "f2bb3230b796f6a486894fc3b597db2c0b9538c9"
+comfy_version = "f8b981ae9a5676311624bbafa636a1874db79459"
 nunchaku_version = "1.0.1"
 
 
@@ -42,7 +42,7 @@ required_custom_nodes = [
         "External Tooling Nodes",
         "comfyui-tooling-nodes",
         "https://github.com/Acly/comfyui-tooling-nodes",
-        "75c632df4bd0808035b95804e74108d59aac97cd",
+        "02202529129dd33d0622dcc72d0550d10bf40d62",
         ["ETN_LoadImageCache", "ETN_SaveImageCache", "ETN_Translate"],
     ),
     CustomNode(
@@ -59,7 +59,7 @@ optional_custom_nodes = [
         "GGUF",
         "ComfyUI-GGUF",
         "https://github.com/city96/ComfyUI-GGUF",
-        "be2a08330d7ec232d684e50ab938870d7529471e",
+        "01f8845bf30d89fff293c7bd50187bc59d9d53ea",
         ["UnetLoaderGGUF", "DualCLIPLoaderGGUF"],
     ),
     CustomNode(
@@ -86,6 +86,7 @@ class Arch(Enum):
     qwen = "Qwen"
     qwen_e = "Qwen Edit"
     qwen_e_p = "Qwen Edit Plus"
+    zimage = "Z-Image"
 
     auto = "Automatic"
     all = "All"
@@ -117,6 +118,8 @@ class Arch(Enum):
                 return Arch.qwen_e
         if string == "qwen-image":
             return Arch.qwen
+        if string == "z-image":
+            return Arch.zimage
         return None
 
     @staticmethod
@@ -206,6 +209,8 @@ class Arch(Enum):
                 return ["t5"]
             case Arch.qwen | Arch.qwen_e | Arch.qwen_e_p:
                 return ["qwen"]
+            case Arch.zimage:
+                return ["qwen_3"]
         raise ValueError(f"Unsupported architecture: {self}")
 
     @staticmethod
@@ -222,6 +227,7 @@ class Arch(Enum):
             Arch.qwen,
             Arch.qwen_e,
             Arch.qwen_e_p,
+            Arch.zimage,
         ]
 
 
@@ -233,6 +239,7 @@ class ResourceKind(Enum):
     clip_vision = "CLIP Vision"
     ip_adapter = "IP-Adapter"
     lora = "LoRA"
+    model_patch = "Model Patch"
     upscaler = "Upscale"
     inpaint = "Inpaint model"
     embedding = "Textual Embedding"
@@ -345,6 +352,13 @@ class ControlMode(Enum):
                 ControlMode.depth,
                 ControlMode.pose,
                 ControlMode.blur,
+            ]
+        if arch is Arch.zimage:
+            return self in [
+                ControlMode.soft_edge,
+                ControlMode.canny_edge,
+                ControlMode.depth,
+                ControlMode.pose,
             ]
         return False
 
@@ -564,10 +578,10 @@ deprecated_models = ModelResource.from_list(_models_dict["deprecated"])
 
 all_resources = (
     [n.name for n in required_custom_nodes]
-    + [m.name for m in required_models]
-    + [c.name for c in default_checkpoints]
-    + [m.name for m in upscale_models]
-    + [m.name for m in optional_models]
+    + [m.id.string for m in required_models]
+    + [c.id.string for c in default_checkpoints]
+    + [m.id.string for m in upscale_models]
+    + [m.id.string for m in optional_models]
 )
 
 
@@ -588,6 +602,12 @@ def find_resource(id: ResourceId, include_deprecated=False):
     return next(
         (m for m in all_models(include_deprecated) if any(f.id == id for f in m.files)), None
     )
+
+
+def get_resource(id: ResourceId, include_deprecated=False):
+    if resource := find_resource(id, include_deprecated):
+        return resource
+    raise ValueError(f"Resource {id.string} not found")
 
 
 def compute_sha256(file_path: Path) -> str:
@@ -707,6 +727,7 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.lora, Arch.sdxl, ControlMode.face): ["ip-adapter-faceid-plusv2_sdxl_lora", "ip-adapter-faceid_sdxl_lora"],
     resource_id(ResourceKind.lora, Arch.flux, ControlMode.depth): ["flux1-depth"],
     resource_id(ResourceKind.lora, Arch.flux, ControlMode.canny_edge): ["flux1-canny"],
+    resource_id(ResourceKind.model_patch, Arch.zimage, ControlMode.universal): ["z-image-turbo-fun-controlnet-union"],
     resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.default): [UpscalerName.default.value],
     resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_2x): [UpscalerName.fast_2x.value],
     resource_id(ResourceKind.upscaler, Arch.all, UpscalerName.fast_3x): [UpscalerName.fast_3x.value],
@@ -717,18 +738,20 @@ search_paths: dict[str, list[str]] = {
     resource_id(ResourceKind.text_encoder, Arch.all, "clip_l"): ["clip_l"],
     resource_id(ResourceKind.text_encoder, Arch.all, "clip_g"): ["clip_g"],
     resource_id(ResourceKind.text_encoder, Arch.all, "t5"): ["t5xxl_fp16", "t5xxl_fp8_e4m3fn", "t5xxl_fp8_e4m3fn_scaled", "t5-v1_1-xxl", "t5"],
-    resource_id(ResourceKind.text_encoder, Arch.all, "qwen"): ["qwen_2.5_vl_7b", "qwen"],
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen"): ["qwen_2.5_vl_7b", "qwen_2", "qwen-2", "qwen"],
+    resource_id(ResourceKind.text_encoder, Arch.all, "qwen_3"): ["qwen_3_4b", "qwen_3", "qwen-3"],
     resource_id(ResourceKind.vae, Arch.sd15, "default"): ["vae-ft-mse-840000-ema"],
     resource_id(ResourceKind.vae, Arch.sdxl, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.illu, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.illu_v, "default"): ["sdxl_vae"],
     resource_id(ResourceKind.vae, Arch.sd3, "default"): ["sd3"],
-    resource_id(ResourceKind.vae, Arch.flux, "default"): ["flux", "ae.s"],
-    resource_id(ResourceKind.vae, Arch.flux_k, "default"): ["flux", "ae.s"],
-    resource_id(ResourceKind.vae, Arch.chroma, "default"): ["flux", "ae.s"],
+    resource_id(ResourceKind.vae, Arch.flux, "default"): ["flux-", "flux_", "flux/", "flux1", "ae.s"],
+    resource_id(ResourceKind.vae, Arch.flux_k, "default"): ["flux-", "flux_", "flux/", "flux1", "ae.s"],
+    resource_id(ResourceKind.vae, Arch.chroma, "default"): ["flux-", "flux_", "flux/", "flux1", "ae.s"],
     resource_id(ResourceKind.vae, Arch.qwen, "default"): ["qwen"],
     resource_id(ResourceKind.vae, Arch.qwen_e, "default"): ["qwen"],
     resource_id(ResourceKind.vae, Arch.qwen_e_p, "default"): ["qwen"],
+    resource_id(ResourceKind.vae, Arch.zimage, "default"): ["z-image", "ae.s"],
 }
 # fmt: on
 
@@ -757,3 +780,25 @@ required_resource_ids = set([
     ResourceId(ResourceKind.vae, Arch.qwen_e, "default"),
     ResourceId(ResourceKind.vae, Arch.qwen_e_p, "default"),
 ])
+
+recommended_resource_ids = [
+    ResourceId(ResourceKind.controlnet, Arch.sd15, ControlMode.scribble),
+    ResourceId(ResourceKind.controlnet, Arch.sd15, ControlMode.line_art),
+    ResourceId(ResourceKind.controlnet, Arch.sd15, ControlMode.soft_edge),
+    ResourceId(ResourceKind.controlnet, Arch.sd15, ControlMode.canny_edge),
+    ResourceId(ResourceKind.controlnet, Arch.sd15, ControlMode.depth),
+    ResourceId(ResourceKind.controlnet, Arch.sd15, ControlMode.pose),
+    ResourceId(ResourceKind.controlnet, Arch.sdxl, ControlMode.universal),
+    ResourceId(ResourceKind.controlnet, Arch.illu, ControlMode.inpaint),
+    ResourceId(ResourceKind.controlnet, Arch.illu, ControlMode.scribble),
+    ResourceId(ResourceKind.controlnet, Arch.illu, ControlMode.line_art),
+    ResourceId(ResourceKind.controlnet, Arch.illu, ControlMode.canny_edge),
+    ResourceId(ResourceKind.controlnet, Arch.illu, ControlMode.depth),
+    ResourceId(ResourceKind.controlnet, Arch.illu, ControlMode.pose),
+    ResourceId(ResourceKind.ip_adapter, Arch.illu, ControlMode.reference),
+    ResourceId(ResourceKind.clip_vision, Arch.illu, "ip_adapter"),
+    ResourceId(ResourceKind.controlnet, Arch.flux, ControlMode.inpaint),
+    ResourceId(ResourceKind.controlnet, Arch.flux, ControlMode.universal),
+    ResourceId(ResourceKind.lora, Arch.flux, "turbo"),
+]
+recommended_models = [get_resource(rid) for rid in recommended_resource_ids]

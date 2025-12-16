@@ -1,7 +1,9 @@
 from __future__ import annotations
+import asyncio
 from abc import ABC, abstractmethod
+from collections import deque
 from enum import Enum
-from typing import Any, AsyncGenerator, Iterable, NamedTuple
+from typing import Any, AsyncGenerator, Callable, Generic, Iterable, NamedTuple, TypeVar
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from .api import WorkflowInput
@@ -14,7 +16,7 @@ from .settings import PerformanceSettings
 from .resources import ControlMode, ResourceKind, Arch, UpscalerName
 from .resources import CustomNode, ResourceId
 from .localization import translate as _
-from .util import client_logger as log
+from .util import client_logger as log, ensure
 
 
 class ClientEvent(Enum):
@@ -87,6 +89,48 @@ class DeviceInfo(NamedTuple):
             return DeviceInfo("cpu", "unknown", 0)
 
 
+_T = TypeVar("_T")
+
+
+class ClientJobQueue(Generic[_T]):
+    """Jobs that have been enqueued on client-side but not yet sent to server.
+    Unbounded single-producer/single-consumer queue.
+    Always consumed front to back, but jobs can be prioritized when added."""
+
+    def __init__(self):
+        self._jobs: deque[_T] = deque()
+        self._event = asyncio.Event()
+
+    def put(self, job: _T, front: bool = False):
+        if front:
+            self._jobs.appendleft(job)
+        else:
+            self._jobs.append(job)
+        self._event.set()
+
+    def _get(self):
+        job = self._jobs.popleft()
+        if not self._jobs:
+            self._event.clear()
+        return job
+
+    async def get(self):
+        while not self._jobs:
+            await self._event.wait()
+        return self._get()
+
+    def remove_if(self, filter: Callable[[_T], bool]):
+        self._jobs = deque(job for job in self._jobs if not filter(job))
+        if len(self._jobs) == 0:
+            self._event.clear()
+
+    def __len__(self):
+        return len(self._jobs)
+
+    def __iter__(self):
+        return iter(self._jobs)
+
+
 class MissingResources(Exception):
     def __init__(self, missing: dict[Arch, list[ResourceId]] | list[CustomNode]):
         self.missing = missing
@@ -122,6 +166,23 @@ class CheckpointInfo(NamedTuple):
     def name(self):
         return self.filename.removesuffix(".safetensors")
 
+    def to_dict(self):
+        return {
+            "filename": self.filename,
+            "arch": self.arch.name,
+            "format": self.format.name,
+            "quantization": self.quantization.name,
+        }
+
+    @staticmethod
+    def from_dict(data: dict):
+        return CheckpointInfo(
+            data["filename"],
+            ensure(Arch.from_string(data["arch"])),
+            FileFormat[data.get("format", "checkpoint")],
+            Quantization.from_string(data.get("quantization", "none")),
+        )
+
     @staticmethod
     def deduce_from_filename(filename: str):
         return CheckpointInfo(filename, Arch.from_checkpoint_name(filename), FileFormat.checkpoint)
@@ -137,6 +198,18 @@ class ClientModels:
         self.upscalers: list[str] = []
         self.node_inputs = ComfyObjectInfo({})
         self.resources: dict[str, str | None] = {}
+
+    @staticmethod
+    def from_dict(data: dict):
+        models = ClientModels()
+        models.checkpoints = {
+            k: CheckpointInfo.from_dict(v) for k, v in data.get("checkpoints", {}).items()
+        }
+        models.vae = data.get("vae", [])
+        models.loras = data.get("loras", [])
+        models.upscalers = data.get("upscalers", [])
+        models.resources = data.get("resources", {})
+        return models
 
     def resource(
         self, kind: ResourceKind, identifier: ControlMode | UpscalerName | str, arch: Arch
@@ -230,6 +303,10 @@ class ModelDict:
         return ModelDict(self._models, ResourceKind.inpaint, Arch.all)
 
     @property
+    def model_patch(self):
+        return ModelDict(self._models, ResourceKind.model_patch, self.arch)
+
+    @property
     def lora(self):
         return ModelDict(self._models, ResourceKind.lora, self.arch)
 
@@ -312,7 +389,7 @@ class Client(ABC):
     async def interrupt(self): ...
 
     @abstractmethod
-    async def clear_queue(self): ...
+    async def cancel(self, job_ids: Iterable[str]): ...
 
     async def refresh(self):
         pass

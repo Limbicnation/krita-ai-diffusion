@@ -137,6 +137,19 @@ class ComfyWorkflow:
                 node = deepcopy(node)
                 node["class_type"] = "PreviewImage"
                 del node["inputs"]["format"]
+            elif node["class_type"] == "ETN_InjectImage":
+                image = self.images[node["inputs"]["id"]]
+                node = deepcopy(node)
+                node["class_type"] = "ETN_LoadImageBase64"
+                node["inputs"]["image"] = image.to_base64()
+            elif node["class_type"] == "ETN_InjectMask":
+                image = self.images[node["inputs"]["id"]]
+                node = deepcopy(node)
+                node["class_type"] = "ETN_LoadMaskBase64"
+                node["inputs"]["mask"] = image.to_base64()
+            elif node["class_type"] == "ETN_ReturnImage":
+                node = deepcopy(node)
+                node["class_type"] = "PreviewImage"
             else:
                 # Masks are output 1 for LoadImageCache, but output 0 for LoadMaskBase64
                 inputs = node.get("inputs", {})
@@ -510,6 +523,9 @@ class ComfyWorkflow:
     def load_style_model(self, model_name: str):
         return self.add_cached("StyleModelLoader", 1, style_model_name=model_name)
 
+    def load_model_patch(self, model_name: str):
+        return self.add_cached("ModelPatchLoader", 1, name=model_name)
+
     def load_lora_model(self, model: Output, lora_name: str, strength: float):
         return self.add(
             "LoraLoaderModelOnly", 1, model=model, lora_name=lora_name, strength_model=strength
@@ -564,7 +580,7 @@ class ComfyWorkflow:
 
     def empty_latent_image(self, extent: Extent, arch: Arch, batch_size=1):
         w, h = extent.width, extent.height
-        if arch.is_flux_like or arch.is_qwen_like or arch in (Arch.sd3, Arch.chroma):
+        if arch.is_flux_like or arch.is_qwen_like or arch in (Arch.sd3, Arch.chroma, Arch.zimage):
             return self.add("EmptySD3LatentImage", 1, width=w, height=h, batch_size=batch_size)
         return self.add("EmptyLatentImage", 1, width=w, height=h, batch_size=batch_size)
 
@@ -752,6 +768,19 @@ class ComfyWorkflow:
             conditioning=conditioning,
             style_model=style_model,
             clip_vision_output=embeddings,
+        )
+
+    def apply_diffsynth_controlnet(
+        self, model: Output, patch: Output, vae: Output, image: Output, strength: float
+    ):
+        return self.add(
+            "QwenImageDiffsynthControlnet",
+            1,
+            model=model,
+            model_patch=patch,
+            vae=vae,
+            image=image,
+            strength=strength,
         )
 
     def encode_ip_adapter(
@@ -1335,6 +1364,8 @@ def _convert_ui_workflow(w: dict, node_inputs: ComfyObjectInfo):
                 widget_count += 1
                 if len(values) > widget_count and values[widget_count] in _control_after_generate:
                     widget_count += 1
+                if type == "ETN_Parameter" and widget_count >= len(values):
+                    break  # min/max widgets are not visible for non-numeric parameters
 
             for connection in node["inputs"]:
                 if connection["name"] == field_name and connection["link"] is not None:
